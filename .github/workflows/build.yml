@@ -38,7 +38,7 @@ jobs:
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: Check out official MediaMTX tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: bluenviron/mediamtx
           ref: ${{ env.VERSION }}
@@ -100,7 +100,7 @@ jobs:
           ls -lh dist/mediamtx "mediamtx_${VERSION}_freebsd_amd64.tar.gz"
 
       - name: Upload downloadable build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mediamtx-freebsd-amd64-${{ env.VERSION }}
           path: |
