@@ -1,0 +1,110 @@
+name: Build MediaMTX for FreeBSD amd64
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Official MediaMTX release tag (e.g. v1.23.0)"
+        required: true
+        default: "v1.23.0"
+        type: string
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mediamtx-freebsd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Select upstream version
+        env:
+          REQUESTED_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -eu
+          VERSION="${REQUESTED_VERSION:-v1.23.0}"
+          if ! printf '%s' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Invalid release version: $VERSION" >&2
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Check out official MediaMTX tag
+        uses: actions/checkout@v4
+        with:
+          repository: bluenviron/mediamtx
+          ref: ${{ env.VERSION }}
+          path: upstream
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up upstream Go toolchain
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: upstream/go.mod
+          cache-dependency-path: upstream/go.sum
+          cache: true
+
+      - name: Generate upstream embedded assets
+        working-directory: upstream
+        run: |
+          set -eu
+          go mod download
+          go generate ./...
+          printf '%s\n' "$VERSION" > internal/core/VERSION
+          test -s internal/ui/build/index.html
+          test -s internal/servers/hls/hls.min.js
+
+      - name: Compile static FreeBSD amd64 binary
+        working-directory: upstream
+        env:
+          GOOS: freebsd
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: |
+          set -eu
+          mkdir -p ../dist
+          go build -trimpath -ldflags="-s -w" -o ../dist/mediamtx .
+          test -s ../dist/mediamtx
+
+      - name: Validate architecture and no dynamic interpreter
+        run: |
+          set -eu
+          file dist/mediamtx
+          go version -m dist/mediamtx
+          readelf -h dist/mediamtx
+          readelf -h dist/mediamtx | grep -q 'Machine:.*Advanced Micro Devices X86-64'
+          if readelf -l dist/mediamtx | grep -q INTERP; then
+            echo "Binary unexpectedly depends on a dynamic ELF interpreter" >&2
+            exit 1
+          fi
+          go version -m dist/mediamtx | grep -q 'GOOS=freebsd'
+          go version -m dist/mediamtx | grep -q 'GOARCH=amd64'
+          go version -m dist/mediamtx | grep -q 'CGO_ENABLED=0'
+
+      - name: Bundle binary, sample configuration, and checksums
+        run: |
+          set -eu
+          cp upstream/mediamtx.yml upstream/LICENSE dist/
+          ( cd dist && sha256sum mediamtx mediamtx.yml LICENSE > SHA256SUMS )
+          tar -C dist -czf "mediamtx_${VERSION}_freebsd_amd64.tar.gz" mediamtx mediamtx.yml LICENSE SHA256SUMS
+          sha256sum "mediamtx_${VERSION}_freebsd_amd64.tar.gz" > "mediamtx_${VERSION}_freebsd_amd64.tar.gz.sha256"
+          ls -lh dist/mediamtx "mediamtx_${VERSION}_freebsd_amd64.tar.gz"
+
+      - name: Upload downloadable build
+        uses: actions/upload-artifact@v4
+        with:
+          name: mediamtx-freebsd-amd64-${{ env.VERSION }}
+          path: |
+            mediamtx_*.tar.gz
+            mediamtx_*.tar.gz.sha256
+          retention-days: 30
+          if-no-files-found: error
